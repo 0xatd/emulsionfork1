@@ -61,8 +61,11 @@ user's hand edits.
   (decelerates at each key); `"ease": "linear"` per object = constant speed —
   use it for walking and vehicles. A hold = two keys, same pos, different t.
 - Kinds and origins: `person` ~1.6m, origin at FEET (y=0 stands on ground),
-  ry=0 faces +z — face ry toward direction of travel; limbs auto-swing while it
-  moves (walk cycle is automatic). `box` 1m³ origin center (y=0.5 on ground);
+  ry=0 faces +z. While a person's keys move it, it automatically faces its
+  direction of travel; keyed ry applies whenever it stands still (turn to face
+  someone by holding position with two keys). `"facing": "manual"` on the
+  object disables auto-facing entirely. Limbs auto-swing while it moves
+  (walk cycle is automatic). `box` 1m³ origin center (y=0.5 on ground);
   `sphere` r0.5 (y=0.5); `cylinder` r0.4 h1.5 (y=0.75); `cone` r0.5 h1.2 (y=0.6).
 - `scale`: number (uniform) or `[sx,sy,sz]` — stretch boxes into roads, walls,
   caskets; cones into cypress trees or roofs.
