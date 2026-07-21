@@ -91,7 +91,7 @@ and a promo cut made entirely through this pipeline) lives in the
 ## Architecture
 
 ```
-index.html + app.js   the editor (three.js from CDN, no build step)
+index.html + app.js   the editor (three.js vendored in ./vendor — works offline, no build step)
 server.py             stdlib bridge: static hosting + op log (the app polls),
                       scene state, shot/set libraries, annotations, assets
 qa.mjs                headless CDP probe for verifying frames
