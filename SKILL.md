@@ -79,6 +79,8 @@ user's hand edits.
 - **Orbit**: 3–5 keys on a circle around the subject at fixed radius/height, `follow` set.
 - **Crane**: start y≈0.5–1 near ground, end y≈4–8 pulled back; lookAt stays on subject.
 - **Zoom**: keys differing only in fov.
+- The app's tools panel has matching one-click presets (Push-in / Dolly /
+  Orbit / Crane) that bake the same kind of keys around the user's selection.
 - Period-style notes: 1930s = fixed tripod position + one slow pan, deep focus,
   fov 34–40. Modern = follow-cam dollies, lower angles, fov 24–32.
 
