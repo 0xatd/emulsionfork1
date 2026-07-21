@@ -603,6 +603,7 @@ function patchCamera(cam) {
 
 // apply a patch op: any subset of {objects:{<index>:od}, camera:{...}, duration}
 function applyPatch(patch) {
+  const priorSelected = selected;
   if (patch.duration != null) {
     duration = Math.min(Math.max(patch.duration, 1), 60);
     $('durInput').value = duration;
@@ -610,11 +611,18 @@ function applyPatch(patch) {
     seek(Math.min(t, duration));
   }
   for (const [i, od] of Object.entries(patch.objects || {})) patchObject(+i, od);
-  if (patch.remove) for (const i of [...patch.remove].sort((a, b) => b - a)) { // high-to-low: indices stay valid
-    if (objects[i]) { scene.remove(objects[i]); objects.splice(i, 1); }
+  if (Array.isArray(patch.remove)) {
+    const removed = [...new Set(patch.remove.filter((i) => Number.isInteger(i)))].sort((a, b) => b - a);
+    for (const i of removed) { // high-to-low: indices stay valid
+      if (objects[i]) { scene.remove(objects[i]); objects.splice(i, 1); }
+    }
+    if (Number.isInteger(shotCam.userData.follow)) {
+      if (removed.includes(shotCam.userData.follow)) shotCam.userData.follow = null;
+      else shotCam.userData.follow -= removed.filter((i) => i < shotCam.userData.follow).length;
+    }
   }
   if (patch.camera) patchCamera(patch.camera);
-  select(objects.includes(selected) ? selected : null);
+  select(objects.includes(priorSelected) ? priorSelected : null);
 }
 
 function buildFromSpec(spec) {
@@ -768,7 +776,7 @@ function applyOp(op) {
       toast(op.note || '🎬 Scene updated by your director');
     } else if (op.type === 'patch') {
       applyPatch(op.patch || {});
-      pushState(); // patched state isn't echoed as a full spec; push so the server reflects it
+      pushState(true); // patched state isn't echoed as a full spec; push so the server reflects it
       if (op.note) toast(op.note);
     } else if (op.type === 'seek') seek(op.t);
     else if (op.type === 'play') { playing = !!op.on; playBtn.textContent = playing ? '⏸ Pause' : '▶ Play'; }
@@ -796,8 +804,8 @@ async function connectBridge() {
 }
 
 let pushTimer = null;
-function pushState() {
-  if (applyingRemote) return;
+function pushState(force = false) {
+  if (applyingRemote && !force) return;
   clearTimeout(pushTimer);
   pushTimer = setTimeout(() => {
     fetch('/state', {
