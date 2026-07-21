@@ -243,6 +243,49 @@ function keyCameraFromView() {
   setKey(shotCam, { fov: shotCam.fov });
 }
 
+// camera rig presets (roadmap: Camera): bake ordinary camera keyframes around
+// the selected subject (or scene center) spanning the whole shot — the result
+// is plain keys, tweak them like any others. Replaces existing camera keys.
+function bakeRig(rig) {
+  const subject = selected && objects.includes(selected) ? selected : null;
+  const aim = (subject ? subject.position.clone() : new THREE.Vector3(0, 0, 0)).add(new THREE.Vector3(0, 1.2, 0));
+  const start = shotCam.position.clone();
+  if (start.distanceTo(aim) < 1.5) start.set(aim.x + 6, 2.2, aim.z + 6); // camera on top of subject: back off
+  const out = start.clone().sub(aim);
+  const flat = out.clone().setY(0);
+  if (flat.length() < 0.5) flat.set(4, 0, 4); // looking straight down: pick a sane horizontal offset
+  const side = new THREE.Vector3(-flat.z, 0, flat.x).normalize(); // screen-left truck direction
+  const tmp = new THREE.PerspectiveCamera();
+  const fov = shotCam.fov;
+  const key = (tt, pos) => {
+    tmp.position.copy(pos);
+    tmp.lookAt(aim);
+    return { t: +tt.toFixed(2), p: pos.toArray(), q: tmp.quaternion.toArray(), s: [1, 1, 1], fov };
+  };
+  const keys = [];
+  if (rig === 'push') {
+    keys.push(key(0, start), key(duration, aim.clone().addScaledVector(out, 0.35)));
+  } else if (rig === 'dolly') {
+    keys.push(key(0, start), key(duration, start.clone().addScaledVector(side, Math.max(2, flat.length() * 0.8))));
+  } else if (rig === 'orbit') {
+    for (let i = 0; i <= 4; i++) {
+      const p = aim.clone().add(flat.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), (i / 4) * (Math.PI / 2)));
+      p.y = start.y;
+      keys.push(key((duration * i) / 4, p));
+    }
+  } else if (rig === 'crane') {
+    keys.push(key(0, aim.clone().addScaledVector(out, 0.55).setY(0.8)),
+      key(duration, aim.clone().addScaledVector(out, 1.4).setY(Math.max(5, start.y + 3.5))));
+  }
+  shotCam.userData.keys = keys;
+  // orbit/dolly track the subject like the SKILL recipes; push/crane keep baked aim
+  shotCam.userData.follow = subject && (rig === 'orbit' || rig === 'dolly') ? objects.indexOf(subject) : null;
+  seek(0);
+  renderMarkers();
+  pushState();
+  toast(`🎥 ${rig} rig baked over ${duration.toFixed(1)}s — replaced camera keys; tweak them like any others`);
+}
+
 // ponytail: per-segment smoothstep ease only; add bezier curve editing if motion feel matters
 function sample(keys, time) {
   if (!keys.length) return null;
@@ -363,6 +406,8 @@ function renderMarkers() {
 
 document.querySelectorAll('[data-add]').forEach((b) =>
   (b.onclick = () => addObject(b.dataset.add)));
+document.querySelectorAll('[data-rig]').forEach((b) =>
+  (b.onclick = () => bakeRig(b.dataset.rig)));
 $('keyObjBtn').onclick = () => keyObject(selected);
 $('keyCamBtn').onclick = keyCameraFromView;
 $('delBtn').onclick = deleteSelected;
