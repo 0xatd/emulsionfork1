@@ -26,7 +26,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get('EMULSION_PORT', 8741))
 LOCAL_HOSTS = ('localhost', '127.0.0.1')
 
-state = {'spec': None, 'seq': 0}  # seq: monotonic op counter so clients drop stale/duplicate ops
+state = {'spec': None, 'seq': 0, 'spec_seq': 0}  # seq lets clients drop stale/duplicate ops
 ops = []  # recent op log; clients poll /ops?since=<seq>. ponytail: capped in-memory ring
 annotations = []
 lock = threading.Lock()  # ThreadingHTTPServer: one thread per request, shared state above
@@ -78,7 +78,10 @@ class Handler(BaseHTTPRequestHandler):
                 # fresh client, or one that fell behind the trimmed op ring: full spec resync
                 behind = (ops and ops[0]['seq'] > since + 1) or (not ops and state['seq'] > since)
                 if (since == 0 or behind) and state['spec']:
-                    return self._json({'ops': [{'type': 'spec', 'spec': state['spec'], 'note': 'sync', 'seq': state['seq']}]})
+                    sync_seq = state.get('spec_seq', state['seq'])
+                    sync = {'type': 'spec', 'spec': state['spec'], 'note': 'sync', 'seq': sync_seq}
+                    tail = [op for op in ops if op['seq'] > sync_seq]
+                    return self._json({'ops': [sync, *tail]})
                 return self._json({'ops': [op for op in ops if op['seq'] > since]})
         if path == '/state':
             with lock:
@@ -148,6 +151,7 @@ class Handler(BaseHTTPRequestHandler):
                 op['seq'] = state['seq']
                 if op.get('type') == 'spec':
                     state['spec'] = op.get('spec')
+                    state['spec_seq'] = op['seq']
                 ops.append(op)
                 del ops[:-200]
             return self._json({'ok': True, 'seq': op['seq']})
@@ -155,6 +159,7 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             with lock:
                 state['spec'] = body
+                state['spec_seq'] = state['seq']
             return self._json({'ok': True})
         if path in ('/shots', '/sets'):
             lib = path[1:]
