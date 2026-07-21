@@ -1,21 +1,41 @@
 #!/usr/bin/env node
 // Minimal headless QA probe for Emulsion: node qa.mjs [js-expression] [screenshot.png]
 // Launches its own headless Chrome, loads the app, prints eval result + page errors.
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const PORT = 9231;
 const URL_ = process.env.EMULSION_URL || 'http://localhost:8741';
 
 import { execFile } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+
+// EMULSION_CHROME overrides; otherwise first Chrome/Chromium found (mac/linux/win)
+const CHROME = process.env.EMULSION_CHROME || [
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable',
+  '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium',
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+].find((p) => existsSync(p));
+if (!CHROME) {
+  console.error('No Chrome/Chromium found — set EMULSION_CHROME to your browser binary');
+  process.exit(1);
+}
 
 const proc = execFile(CHROME, [
   '--headless=new', `--remote-debugging-port=${PORT}`,
-  '--user-data-dir=/tmp/emulsion-qa-profile', '--window-size=1280,800',
+  `--user-data-dir=${tmpdir()}/emulsion-qa-profile`, '--window-size=1280,800',
+  '--enable-unsafe-swiftshader', // software WebGL where there's no GPU (CI, containers)
+  ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), // Chrome's sandbox refuses to run as root
   '--no-first-run', 'about:blank',
 ], () => {});
-await new Promise((r) => setTimeout(r, 2500));
-
-const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
+// wait for the debug port instead of a fixed sleep — cold starts vary a lot
+const targets = await (async () => {
+  for (let i = 0; i < 60; i++) {
+    try { return await (await fetch(`http://127.0.0.1:${PORT}/json`)).json(); }
+    catch { await new Promise((r) => setTimeout(r, 500)); }
+  }
+  throw new Error('Chrome debug port never came up');
+})();
 const page = targets.find((t) => t.type === 'page');
 const ws = new WebSocket(page.webSocketDebuggerUrl);
 await new Promise((r) => (ws.onopen = r));

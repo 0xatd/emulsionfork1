@@ -888,7 +888,7 @@ async function loadAssets() {
       const btn = document.createElement('button');
       btn.className = 'openBtn';
       btn.textContent = '📂';
-      btn.title = 'Reveal file in Finder';
+      btn.title = 'Reveal file in your file manager';
       btn.onclick = () => fetch('/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: f }) }).catch(() => {});
       row.append(btn);
       el.append(row);

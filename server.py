@@ -185,11 +185,21 @@ class Handler(BaseHTTPRequestHandler):
                 ops.append({'type': 'assets', 'seq': state['seq']})
             return self._json({'ok': True, 'name': name})
         if path == '/open':
+            import platform
             import subprocess
             name = _safe_name(self._body().get('name') or '')
             f = os.path.join(ROOT, 'assets', name)
             if os.path.isfile(f):
-                subprocess.Popen(['open', '-R', f])  # reveal in Finder (macOS)
+                sysname = platform.system()
+                try:
+                    if sysname == 'Darwin':
+                        subprocess.Popen(['open', '-R', f])  # reveal in Finder
+                    elif sysname == 'Windows':
+                        subprocess.Popen(['explorer', '/select,', f])  # reveal in Explorer
+                    else:
+                        subprocess.Popen(['xdg-open', os.path.dirname(f)])  # open containing folder
+                except OSError as e:
+                    return self._json({'error': f'no file opener: {e}'}, 501)
                 return self._json({'ok': True})
             return self._json({'error': 'no such asset'}, 404)
         if path == '/annotations':

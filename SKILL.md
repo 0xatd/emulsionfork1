@@ -18,7 +18,7 @@ generation, plus reference images collected in the in-app asset shelf.
 ```bash
 curl -s --max-time 2 http://localhost:8741/state || \
   (nohup python3 ${CLAUDE_SKILL_DIR}/server.py >/tmp/emulsion.log 2>&1 & sleep 1)
-open http://localhost:8741   # put it on the user's screen (macOS)
+open http://localhost:8741   # put it on the user's screen (macOS; xdg-open on Linux, start on Windows)
 ```
 
 ## The bridge
