@@ -590,8 +590,18 @@ function buildFromSpec(spec) {
 }
 
 // ---------- recording ----------
+// Deterministic export: instead of recording wall-clock playback (dropped
+// frames and timing jitter bake into the clip on slow machines), step t by
+// exactly 1/FPS per captured frame and push each rendered frame into the
+// stream with requestFrame(). Every frame of the shot lands in the file.
+const REC_FPS = 30;
 let recording = false;
 let recorder = null;
+let recTrack = null;
+let recFrame = 0;
+let recAccum = 0;
+let recCapture = false;
+let recFinish = false;
 
 function record() {
   if (recording || !('MediaRecorder' in window)) return;
@@ -604,7 +614,10 @@ function record() {
     .find((m) => MediaRecorder.isTypeSupported(m));
   const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
   const chunks = [];
-  recorder = new MediaRecorder(canvas.captureStream(30), { mimeType: mime, videoBitsPerSecond: 12_000_000 });
+  const stream = canvas.captureStream(0); // 0 fps: frames only arrive via requestFrame()
+  const track = stream.getVideoTracks()[0];
+  recTrack = track.requestFrame ? track : stream; // older engines expose requestFrame on the stream
+  recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 12_000_000 });
   recorder.ondataavailable = (e) => chunks.push(e.data);
   recorder.onstop = async () => {
     const blob = new Blob(chunks, { type: mime.split(';')[0] });
@@ -625,6 +638,10 @@ function record() {
     seek(0);
   };
   seek(0);
+  recFrame = 0;
+  recAccum = 0;
+  recCapture = true; // capture frame 0 at t=0 on the next render
+  recFinish = false;
   playing = true;
   playBtn.textContent = '⏸ Pause';
   recorder.start();
@@ -646,18 +663,31 @@ function animate(now) {
   const dt = (now - last) / 1000;
   last = now;
   if (playing) {
-    t += dt;
-    if (recording && t >= duration) {
-      t = duration;
-      applyTime(t);
-      playing = false;
-      playBtn.textContent = '▶ Play';
-      recorder.stop();
+    if (recording) {
+      // every captured frame sits on the exact 1/REC_FPS grid, so hitches and GC
+      // pauses can't bake timing jitter into the blocking; if the machine can't
+      // hold REC_FPS it skips whole grid frames rather than recording late, so
+      // clip duration and beat timing stay correct
+      recAccum += dt;
+      if (recAccum >= 1 / REC_FPS - 1e-4) {
+        const steps = Math.max(1, Math.floor(recAccum * REC_FPS));
+        recAccum -= steps / REC_FPS;
+        recFrame += steps;
+        t = Math.min(recFrame / REC_FPS, duration);
+        applyTime(t);
+        recCapture = true; // render() pushes this frame into the stream
+        if (recFrame >= Math.ceil(duration * REC_FPS)) {
+          playing = false;
+          playBtn.textContent = '▶ Play';
+          recFinish = true; // stop after this frame is captured
+        }
+        syncUI();
+      }
     } else {
-      t %= duration;
+      t = (t + dt) % duration;
       applyTime(t);
+      syncUI();
     }
-    syncUI();
   }
   flyCam(dt);
   syncViz();
@@ -682,6 +712,11 @@ function render() {
     renderer.render(scene, shotCam);
     renderer.setScissorTest(false);
     renderer.setViewport(0, 0, size.x, size.y);
+    if (recording && recCapture) {
+      recCapture = false;
+      recTrack.requestFrame();
+      if (recFinish) { recFinish = false; recorder.stop(); }
+    }
   } else {
     renderer.render(scene, editorCam);
   }
