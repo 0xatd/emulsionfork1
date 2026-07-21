@@ -467,6 +467,7 @@ $('saveBtn').onclick = () => {
     camera: { keys: shotCam.userData.keys, fov: shotCam.fov, p: shotCam.position.toArray(), q: shotCam.quaternion.toArray() },
     objects: objects.map((o) => ({
       kind: o.userData.kind, color: o.userData.color, keys: o.userData.keys,
+      ...(o.userData.facing === 'manual' ? { facing: 'manual' } : {}),
       p: o.position.toArray(), q: o.quaternion.toArray(), s: o.scale.toArray(),
     })),
   };
@@ -486,6 +487,7 @@ $('loadFile').onchange = async (e) => {
     obj.quaternion.fromArray(od.q);
     obj.scale.fromArray(od.s);
     obj.userData.keys = od.keys;
+    if (od.facing === 'manual') obj.userData.facing = 'manual';
   }
   select(null);
   shotCam.userData.keys = data.camera.keys;
