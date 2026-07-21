@@ -70,7 +70,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._local_only():
             return
-        path = urllib.parse.urlparse(self.path).path
+        path = urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
         if path == '/ops':
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             since = int(qs.get('since', ['0'])[0] or 0)
