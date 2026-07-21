@@ -601,26 +601,96 @@ function toSpec() {
   };
 }
 
+// spec object keys -> internal keys (shared by full builds and patch ops)
+function objKeysFromSpec(od) {
+  return (od.keys || [])
+    .map((k) => ({
+      t: k.t,
+      p: k.pos,
+      q: new THREE.Quaternion().setFromEuler(new THREE.Euler(0, ((k.ry || 0) * Math.PI) / 180, 0)).toArray(),
+      s: Array.isArray(k.scale) ? k.scale : [k.scale ?? 1, k.scale ?? 1, k.scale ?? 1],
+      lin: od.ease === 'linear' || undefined,
+    }))
+    .sort((a, b) => a.t - b.t);
+}
+
+function restToFirstKey(obj) {
+  const first = obj.userData.keys[0];
+  if (first) {
+    obj.position.fromArray(first.p);
+    obj.quaternion.fromArray(first.q);
+    obj.scale.fromArray(first.s);
+  }
+}
+
 function addObjectsFromSpec(list) {
   for (const od of list || []) {
     const obj = addObject(od.kind, od.color ? new THREE.Color(od.color).getHex() : undefined);
     if (od.facing === 'manual') obj.userData.facing = 'manual';
-    obj.userData.keys = (od.keys || [])
-      .map((k) => ({
-        t: k.t,
-        p: k.pos,
-        q: new THREE.Quaternion().setFromEuler(new THREE.Euler(0, ((k.ry || 0) * Math.PI) / 180, 0)).toArray(),
-        s: Array.isArray(k.scale) ? k.scale : [k.scale ?? 1, k.scale ?? 1, k.scale ?? 1],
-        lin: od.ease === 'linear' || undefined,
-      }))
-      .sort((a, b) => a.t - b.t);
-    const first = obj.userData.keys[0];
-    if (first) {
-      obj.position.fromArray(first.p);
-      obj.quaternion.fromArray(first.q);
-      obj.scale.fromArray(first.s);
+    obj.userData.keys = objKeysFromSpec(od);
+    restToFirstKey(obj);
+  }
+}
+
+// merge a single object's fields instead of rebuilding the whole scene (roadmap:
+// Collaboration). Preserves every OTHER object's identity, selection, and the
+// playhead, so an agent tweak can't clobber the user's unrelated hand edits.
+function patchObject(index, od) {
+  let obj = objects[index];
+  if (!obj) { // patch beyond the end appends (lets an agent add one object without a full spec)
+    obj = addObject(od.kind || 'box', od.color ? new THREE.Color(od.color).getHex() : undefined);
+  }
+  if (od.color) { obj.userData.color = new THREE.Color(od.color).getHex(); obj.traverse((m) => m.material && m.material.color.set(obj.userData.color)); }
+  if ('facing' in od) obj.userData.facing = od.facing === 'manual' ? 'manual' : undefined;
+  if (od.keys) obj.userData.keys = objKeysFromSpec(od);
+  const wasSelected = selected === obj;
+  restToFirstKey(obj);
+  applyTime(t);
+  if (wasSelected) select(obj); // keep the gizmo attached across the patch
+  renderMarkers();
+}
+
+// spec camera keys (pos + lookAt + fov) -> internal keys (pos + quaternion)
+function camKeysFromSpec(keys) {
+  const tmp = new THREE.PerspectiveCamera(); // lookAt aims -Z; internal keys store the resulting quaternion
+  return (keys || [])
+    .map((k) => {
+      tmp.position.fromArray(k.pos);
+      tmp.lookAt(new THREE.Vector3().fromArray(k.lookAt));
+      return { t: k.t, p: k.pos, q: tmp.quaternion.toArray(), s: [1, 1, 1], fov: k.fov ?? 40 };
+    })
+    .sort((a, b) => a.t - b.t);
+}
+
+function patchCamera(cam) {
+  if (cam.keys) shotCam.userData.keys = camKeysFromSpec(cam.keys);
+  if ('follow' in cam) shotCam.userData.follow = Number.isInteger(cam.follow) ? cam.follow : null;
+  applyTime(t);
+  renderMarkers();
+}
+
+// apply a patch op: any subset of {objects:{<index>:od}, camera:{...}, duration}
+function applyPatch(patch) {
+  const priorSelected = selected;
+  if (patch.duration != null) {
+    duration = Math.min(Math.max(patch.duration, 1), 60);
+    $('durInput').value = duration;
+    scrubEl.max = duration;
+    seek(Math.min(t, duration));
+  }
+  for (const [i, od] of Object.entries(patch.objects || {})) patchObject(+i, od);
+  if (Array.isArray(patch.remove)) {
+    const removed = [...new Set(patch.remove.filter((i) => Number.isInteger(i)))].sort((a, b) => b - a);
+    for (const i of removed) { // high-to-low: indices stay valid
+      if (objects[i]) { scene.remove(objects[i]); objects.splice(i, 1); }
+    }
+    if (Number.isInteger(shotCam.userData.follow)) {
+      if (removed.includes(shotCam.userData.follow)) shotCam.userData.follow = null;
+      else shotCam.userData.follow -= removed.filter((i) => i < shotCam.userData.follow).length;
     }
   }
+  if (patch.camera) patchCamera(patch.camera);
+  select(objects.includes(priorSelected) ? priorSelected : null);
 }
 
 function buildFromSpec(spec) {
@@ -631,14 +701,7 @@ function buildFromSpec(spec) {
   $('durInput').value = duration;
   scrubEl.max = duration;
   addObjectsFromSpec(spec.objects);
-  const tmp = new THREE.PerspectiveCamera(); // camera lookAt points -Z at target; plain Object3D points +Z
-  shotCam.userData.keys = (spec.camera?.keys || [])
-    .map((k) => {
-      tmp.position.fromArray(k.pos);
-      tmp.lookAt(new THREE.Vector3().fromArray(k.lookAt));
-      return { t: k.t, p: k.pos, q: tmp.quaternion.toArray(), s: [1, 1, 1], fov: k.fov ?? 40 };
-    })
-    .sort((a, b) => a.t - b.t);
+  shotCam.userData.keys = camKeysFromSpec(spec.camera?.keys);
   shotCam.userData.follow = Number.isInteger(spec.camera?.follow) ? spec.camera.follow : null;
   const camFirst = shotCam.userData.keys[0];
   if (camFirst) {
@@ -814,6 +877,10 @@ function applyOp(op) {
     if (op.type === 'spec') {
       buildFromSpec(op.spec);
       toast(op.note || '🎬 Scene updated by your director');
+    } else if (op.type === 'patch') {
+      applyPatch(op.patch || {});
+      pushState(true); // patched state isn't echoed as a full spec; push so the server reflects it
+      if (op.note) toast(op.note);
     } else if (op.type === 'seek') seek(op.t);
     else if (op.type === 'play') { playing = !!op.on; playBtn.textContent = playing ? '⏸ Pause' : '▶ Play'; }
     else if (op.type === 'shotview') toggleShotView(!!op.on);
@@ -840,8 +907,8 @@ async function connectBridge() {
 }
 
 let pushTimer = null;
-function pushState() {
-  if (applyingRemote) return;
+function pushState(force = false) {
+  if (applyingRemote && !force) return;
   clearTimeout(pushTimer);
   pushTimer = setTimeout(() => {
     fetch('/state', {
@@ -1000,7 +1067,7 @@ loadAssets();
 loadShots();
 loadSets();
 
-window.app = { editorCam, shotCam, orbit, tc, objects, select, seek, toSpec, buildFromSpec, toggleLock }; // QA/debug handle
+window.app = { editorCam, shotCam, orbit, tc, objects, select, seek, toSpec, buildFromSpec, applyPatch, toggleLock }; // QA/debug handle
 
 // starter scene so the canvas isn't empty
 addObject('person').position.set(-1, 0, 0);

@@ -27,6 +27,7 @@ open http://localhost:8741   # put it on the user's screen (macOS; xdg-open on L
 |---|---|
 | `GET /state` | Current scene spec — **always read before editing; the user may have changed things** |
 | `POST /op` `{"type":"spec","spec":{...},"note":"what changed"}` | Replace the scene; `note` shows as a toast in the app |
+| `POST /op` `{"type":"patch","patch":{...},"note":"..."}` | Merge one part of the scene without rebuilding the rest — preserves the user's selection, playhead, and every object you don't touch. See "Patch ops" below. Prefer this for small changes to an existing scene |
 | `POST /op` `{"type":"say","text":"..."}` | Narrate — a toast in the app. Use liberally: announce what you're about to do and what you changed |
 | `POST /op` `{"type":"seek","t":4.5}` / `{"type":"play","on":true}` / `{"type":"shotview","on":true}` | Drive the user's viewport to show your work |
 | `POST /op` `{"type":"assets"}` | Refresh the in-app asset shelf after adding files to `assets/` |
@@ -74,6 +75,33 @@ user's hand edits.
   object (position still follows keys) — the easy way to keep a subject framed.
 - Duration 4–12s. This is blocking, not final art: few primitives, distinct
   colors, readable silhouettes.
+
+## Patch ops (merge, don't replace)
+
+A `spec` op tears down and rebuilds the whole scene — it drops the user's
+selection and resets the playhead, and if they're mid-edit on object #2 while
+you replace everything, their work is gone. A `patch` op changes only the parts
+you name and leaves the rest — including identity, selection, and playhead —
+untouched. Use it for incremental changes to a scene that already exists; use a
+full `spec` for the initial build or a wholesale restructure.
+
+```json
+{"type": "patch", "patch": {
+  "objects": {"2": {"keys": [{"t":0,"pos":[-4,0,0],"ry":90},{"t":6,"pos":[2,0,0],"ry":90}]}},
+  "camera": {"follow": 2},
+  "duration": 8
+}}
+```
+
+- `objects` is a map of **object index → partial object**. Only the fields you
+  include change (`keys`, `color`, `facing`); omit the rest. An index past the
+  end appends a new object (include `kind`).
+- `camera` merges too: send just `keys`, just `follow`, or both.
+- `remove`: an array of object indices to delete.
+- `duration`: reset the shot length alone.
+- Object indices are the same order as `GET /state`. Read `/state` first so
+  your indices match what the user currently sees. A patch needs a live browser
+  (it applies in the app, which then pushes the merged scene back to `/state`).
 
 ## Camera rig recipes (compute keys yourself — no special API)
 
