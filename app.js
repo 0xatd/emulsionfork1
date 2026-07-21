@@ -290,6 +290,20 @@ function posePerson(obj, time) {
   limbs.armR.rotation.x = swing * 0.6;
 }
 
+// people turn toward their direction of travel while their keys move them
+// (roadmap: Motion). Keyed ry still rules whenever they stand still, and
+// "facing": "manual" in the spec opts a person out entirely.
+function autoFace(obj, time) {
+  const keys = obj.userData.keys;
+  if (obj.userData.facing === 'manual' || keys.length < 2) return;
+  const eps = 0.02; // heading from the local motion direction: pure function of t, scrub-safe
+  const a = sample(keys, Math.max(keys[0].t, time - eps));
+  const b = sample(keys, Math.min(keys[keys.length - 1].t, time + eps));
+  const dx = b.p[0] - a.p[0], dz = b.p[2] - a.p[2];
+  if (dx * dx + dz * dz < 1e-6) return; // standing still: keep the keyed facing
+  obj.quaternion.setFromEuler(new THREE.Euler(0, Math.atan2(dx, dz), 0)); // ry=0 faces +z
+}
+
 function applyTime(time) {
   for (const obj of [...objects, shotCam]) {
     const k = sample(obj.userData.keys, time);
@@ -299,7 +313,7 @@ function applyTime(time) {
       obj.scale.fromArray(k.s);
       if (k.fov != null) { obj.fov = k.fov; obj.updateProjectionMatrix(); fovInput.value = fovVal.textContent = Math.round(k.fov); }
     }
-    if (obj.userData.kind === 'person') posePerson(obj, time);
+    if (obj.userData.kind === 'person') { autoFace(obj, time); posePerson(obj, time); }
   }
   const fi = shotCam.userData.follow;
   if (fi != null && objects[fi]) {
@@ -388,6 +402,7 @@ function duplicateSelected() {
   obj.scale.copy(src.scale);
   obj.userData.keys = structuredClone(src.userData.keys);
   obj.userData.keys.forEach((k) => (k.p[0] += 1.2)); // shift the path too, or play snaps the copy back onto the source's path
+  if (src.userData.facing) obj.userData.facing = src.userData.facing;
   renderMarkers();
   pushState();
 }
@@ -456,6 +471,7 @@ $('saveBtn').onclick = () => {
     camera: { keys: shotCam.userData.keys, fov: shotCam.fov, p: shotCam.position.toArray(), q: shotCam.quaternion.toArray() },
     objects: objects.map((o) => ({
       kind: o.userData.kind, color: o.userData.color, keys: o.userData.keys,
+      ...(o.userData.facing === 'manual' ? { facing: 'manual' } : {}),
       p: o.position.toArray(), q: o.quaternion.toArray(), s: o.scale.toArray(),
     })),
   };
@@ -475,6 +491,7 @@ $('loadFile').onchange = async (e) => {
     obj.quaternion.fromArray(od.q);
     obj.scale.fromArray(od.s);
     obj.userData.keys = od.keys;
+    if (od.facing === 'manual') obj.userData.facing = 'manual';
   }
   select(null);
   shotCam.userData.keys = data.camera.keys;
@@ -527,6 +544,7 @@ function toSpec() {
       kind: o.userData.kind,
       color: '#' + new THREE.Color(o.userData.color).getHexString(),
       ...(o.userData.keys[0]?.lin ? { ease: 'linear' } : {}),
+      ...(o.userData.facing === 'manual' ? { facing: 'manual' } : {}),
       keys: o.userData.keys.length
         ? o.userData.keys.map(convKey)
         : [convKey({ t: 0, p: o.position.toArray(), q: o.quaternion.toArray(), s: o.scale.toArray() })],
@@ -541,6 +559,7 @@ function toSpec() {
 function addObjectsFromSpec(list) {
   for (const od of list || []) {
     const obj = addObject(od.kind, od.color ? new THREE.Color(od.color).getHex() : undefined);
+    if (od.facing === 'manual') obj.userData.facing = 'manual';
     obj.userData.keys = (od.keys || [])
       .map((k) => ({
         t: k.t,
