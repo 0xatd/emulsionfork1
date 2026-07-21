@@ -17,16 +17,19 @@ stdlib only. ponytail: last-writer-wins state, in-memory only — persistence vi
 import json
 import mimetypes
 import os
+import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get('EMULSION_PORT', 8741))
+LOCAL_HOSTS = ('localhost', '127.0.0.1')
 
 state = {'spec': None, 'seq': 0}  # seq: monotonic op counter so clients drop stale/duplicate ops
 ops = []  # recent op log; clients poll /ops?since=<seq>. ponytail: capped in-memory ring
 annotations = []
+lock = threading.Lock()  # ThreadingHTTPServer: one thread per request, shared state above
 
 
 def _safe_name(name):
@@ -36,6 +39,21 @@ def _safe_name(name):
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def _local_only(self):
+        # The server binds 127.0.0.1, but any web page you visit can still fire
+        # requests at localhost. Cross-site POSTs (and DNS-rebound requests)
+        # carry a foreign Origin/Host — reject those; requests with no Origin
+        # (curl, the agent, same-machine tools) stay allowed.
+        host = (self.headers.get('Host') or '').rsplit(':', 1)[0]
+        if host not in LOCAL_HOSTS:
+            self._json({'error': 'forbidden host'}, 403)
+            return False
+        origin = self.headers.get('Origin')
+        if origin and urllib.parse.urlparse(origin).hostname not in LOCAL_HOSTS:
+            self._json({'error': 'forbidden origin'}, 403)
+            return False
+        return True
 
     def _json(self, obj, code=200):
         body = json.dumps(obj).encode()
@@ -50,17 +68,24 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n) or b'{}')
 
     def do_GET(self):
+        if not self._local_only():
+            return
         path = urllib.parse.urlparse(self.path).path
         if path == '/ops':
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             since = int(qs.get('since', ['0'])[0] or 0)
-            if since == 0 and state['spec']:
-                return self._json({'ops': [{'type': 'spec', 'spec': state['spec'], 'note': 'sync', 'seq': state['seq']}]})
-            return self._json({'ops': [op for op in ops if op['seq'] > since]})
+            with lock:
+                # fresh client, or one that fell behind the trimmed op ring: full spec resync
+                behind = (ops and ops[0]['seq'] > since + 1) or (not ops and state['seq'] > since)
+                if (since == 0 or behind) and state['spec']:
+                    return self._json({'ops': [{'type': 'spec', 'spec': state['spec'], 'note': 'sync', 'seq': state['seq']}]})
+                return self._json({'ops': [op for op in ops if op['seq'] > since]})
         if path == '/state':
-            return self._json(state['spec'] or {})
+            with lock:
+                return self._json(state['spec'] or {})
         if path == '/annotations':
-            return self._json(annotations)
+            with lock:
+                return self._json(annotations)
         for lib in ('shots', 'sets'):
             if path == f'/{lib}':
                 sdir = os.path.join(ROOT, lib)
@@ -80,7 +105,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/':
             path = '/index.html'
         f = os.path.normpath(os.path.join(ROOT, path.lstrip('/')))
-        if not f.startswith(ROOT) or not os.path.isfile(f):
+        # ROOT + sep, not ROOT: bare startswith also matches sibling dirs like <ROOT>-backup
+        if not f.startswith(ROOT + os.sep) or not os.path.isfile(f):
             self.send_response(404)
             self.end_headers()
             return
@@ -112,18 +138,23 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        if not self._local_only():
+            return
         path = urllib.parse.urlparse(self.path).path
         if path == '/op':
             op = self._body()
-            state['seq'] += 1
-            op['seq'] = state['seq']
-            if op.get('type') == 'spec':
-                state['spec'] = op.get('spec')
-            ops.append(op)
-            del ops[:-200]
+            with lock:
+                state['seq'] += 1
+                op['seq'] = state['seq']
+                if op.get('type') == 'spec':
+                    state['spec'] = op.get('spec')
+                ops.append(op)
+                del ops[:-200]
             return self._json({'ok': True, 'seq': op['seq']})
         if path == '/state':
-            state['spec'] = self._body()
+            body = self._body()
+            with lock:
+                state['spec'] = body
             return self._json({'ok': True})
         if path in ('/shots', '/sets'):
             lib = path[1:]
@@ -131,20 +162,27 @@ class Handler(BaseHTTPRequestHandler):
             name = _safe_name(body.get('name') or 'untitled')
             sdir = os.path.join(ROOT, lib)
             os.makedirs(sdir, exist_ok=True)
-            with open(os.path.join(sdir, name + '.json'), 'w') as fh:
+            f = os.path.join(sdir, name + '.json')
+            with open(f + '.tmp', 'w') as fh:  # write-then-rename: never a half-written library file
                 json.dump(body.get('spec') or {}, fh)
-            state['seq'] += 1
-            ops.append({'type': lib, 'seq': state['seq']})  # library lists refresh everywhere
+            os.replace(f + '.tmp', f)
+            with lock:
+                state['seq'] += 1
+                ops.append({'type': lib, 'seq': state['seq']})  # library lists refresh everywhere
             return self._json({'ok': True, 'name': name})
         if path.startswith('/assets/'):
             name = _safe_name(urllib.parse.unquote(path[len('/assets/'):]))
             adir = os.path.join(ROOT, 'assets')
             os.makedirs(adir, exist_ok=True)
             n = int(self.headers.get('Content-Length', 0))
-            with open(os.path.join(adir, name), 'wb') as fh:
-                fh.write(self.rfile.read(n))
-            state['seq'] += 1
-            ops.append({'type': 'assets', 'seq': state['seq']})
+            data = self.rfile.read(n)
+            tmp = os.path.join(adir, '.' + name + '.tmp')  # dotfile: hidden from the shelf listing
+            with open(tmp, 'wb') as fh:
+                fh.write(data)
+            os.replace(tmp, os.path.join(adir, name))
+            with lock:
+                state['seq'] += 1
+                ops.append({'type': 'assets', 'seq': state['seq']})
             return self._json({'ok': True, 'name': name})
         if path == '/open':
             import subprocess
@@ -157,10 +195,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/annotations':
             ann = self._body()
             ann['at'] = time.strftime('%H:%M:%S')
-            annotations.append(ann)
+            with lock:
+                annotations.append(ann)
             return self._json({'ok': True})
         if path == '/annotations/clear':
-            annotations.clear()
+            with lock:
+                annotations.clear()
             return self._json({'ok': True})
         self.send_response(404)
         self.end_headers()
