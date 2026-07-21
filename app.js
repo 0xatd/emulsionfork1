@@ -176,6 +176,7 @@ canvas.addEventListener('pointerdown', (e) => {
   dragPlane.set(new THREE.Vector3(0, 1, 0), -hit.point.y);
   dragOffset.copy(dragObj.position).sub(hit.point);
   orbit.enabled = false;
+  canvas.setPointerCapture(e.pointerId); // keep the drag alive when the pointer leaves the canvas
 });
 
 canvas.addEventListener('pointermove', (e) => {
@@ -197,6 +198,7 @@ canvas.addEventListener('pointermove', (e) => {
 });
 
 canvas.addEventListener('pointerup', (e) => {
+  if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
   const moved = downPos ? Math.hypot(e.clientX - downPos[0], e.clientY - downPos[1]) : 0;
   downPos = null;
   if (looking) { looking = false; lookLast = null; return; }
@@ -255,7 +257,7 @@ function sample(keys, time) {
   const lerpArr = (u, v) => u.map((x, j) => x + (v[j] - x) * f);
   const q = new THREE.Quaternion().fromArray(a.q).slerp(new THREE.Quaternion().fromArray(b.q), f);
   const out = { p: lerpArr(a.p, b.p), q: q.toArray(), s: lerpArr(a.s, b.s) };
-  if (a.fov != null) out.fov = a.fov + (b.fov - a.fov) * f;
+  if (a.fov != null) out.fov = a.fov + ((b.fov ?? a.fov) - a.fov) * f; // b may lack fov (hand-edited files)
   return out;
 }
 
@@ -328,7 +330,8 @@ function renderMarkers() {
     for (const k of keys) {
       const m = document.createElement('div');
       m.className = `mk ${cls}`;
-      m.style.left = `${(k.t / duration) * 100}%`;
+      // clamp: keys past a shortened duration stay visible (and deletable) at the right edge
+      m.style.left = `${Math.min(100, (k.t / duration) * 100)}%`;
       m.onclick = (e) => {
         if (e.altKey) {
           const arr = cls === 'cam' ? shotCam.userData.keys : selected.userData.keys;
@@ -384,6 +387,7 @@ function duplicateSelected() {
   obj.quaternion.copy(src.quaternion);
   obj.scale.copy(src.scale);
   obj.userData.keys = structuredClone(src.userData.keys);
+  obj.userData.keys.forEach((k) => (k.p[0] += 1.2)); // shift the path too, or play snaps the copy back onto the source's path
   renderMarkers();
   pushState();
 }
